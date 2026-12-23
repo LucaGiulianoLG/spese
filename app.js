@@ -248,7 +248,7 @@ function commitImport(st) {
 function resetDemo() { const o = S; S = defaults(); S.theme = o.theme; }
 
 /* ===== analisi ===== */
-const UI = { tab: 'home', per: 'w', ref: null, q: '', cat: '', type: 'all', lim: 80, stage: null, err: '', busy: false };
+const UI = { tab: 'home', per: 'w', ref: null, q: '', cat: '', type: 'all', lim: 80, stage: null, err: '', busy: false, sel: null };
 function bounds() { if (!S.tx.length) return null; let lo = '9999', hi = '0'; for (const t of S.tx) { if (t.d < lo) lo = t.d; if (t.d > hi) hi = t.d; } return { lo, hi }; }
 function range(per, ref) {
   if (per === 'w') { const f = addDays(ref, -((D(ref).getUTCDay() + 6) % 7)); return { from: f, to: addDays(f, 6) }; }
@@ -403,7 +403,7 @@ function perBar(C) {
 }
 function txRow(t) {
   const c = catOf(t);
-  return `<button class="tx" data-act="tx" data-id="${esc(t.id)}"><span class="ic" style="--c:${colorOf(c)}">${c.e}</span><span class="tm"><b>${esc(baseName(t.label))}</b><small>${esc(t.note || c.n)}${t.pend ? ' · in sospeso' : ''}${t.man ? ' · manuale' : ''}</small></span><span class="am ${t.a > 0 ? 'pos' : ''}">${S.hide ? '••••' : sgn(t.a)}</span></button>`;
+  return `<button class="tx" data-act="tx" data-id="${esc(t.id)}"${UI.sel ? ` aria-pressed="${UI.sel.has(t.id)}"><span class="sl"></span>` : '>'}<span class="ic" style="--c:${colorOf(c)}">${c.e}</span><span class="tm"><b>${esc(baseName(t.label))}</b><small>${esc(t.note || c.n)}${t.pend ? ' · in sospeso' : ''}${t.man ? ' · manuale' : ''}</small></span><span class="am ${t.a > 0 ? 'pos' : ''}">${S.hide ? '••••' : sgn(t.a)}</span></button>`;
 }
 function empty() {
   return `<section class="hero"><p>Benvenuto in Spese</p><h1>Dove vanno i tuoi soldi?</h1><p>Importa i movimenti da Intesa e scoprilo.</p></section>
@@ -468,16 +468,20 @@ function filtered() {
   return S.tx.filter(t => { const c = catOf(t); return (!UI.cat || c.n === UI.cat) && (!UI.day || t.d === UI.day) && (UI.type === 'all' || (UI.type === 'out' ? t.a < 0 : UI.type === 'in' ? t.a > 0 : t.pend)) && (!q || (t.label + ' ' + t.op + ' ' + (t.note || '') + ' ' + c.n).toLowerCase().includes(q) || eur(Math.abs(t.a)).includes(q)); }).sort((a, b) => a.d < b.d ? 1 : a.d > b.d ? -1 : 0);
 }
 function txList() {
-  const L = filtered(), out = sum(L.filter(t => t.a < 0), t => -t.a), inc = sum(L.filter(t => t.a > 0), t => t.a); let h = `<p class="note">${plur(L.length, 'movimento', 'movimenti')} · uscite ${money0(out)} · entrate ${money0(inc)}</p>`, d = '';
+  const L = filtered(), out = sum(L.filter(t => t.a < 0), t => -t.a), inc = sum(L.filter(t => t.a > 0), t => t.a); let h = `<p class="note">${plur(L.length, 'movimento', 'movimenti')} · uscite ${money0(out)} · entrate ${money0(inc)}</p>`, d = ''; 
+  if (L.length) h += `<div class="selh">${UI.sel ? `<button class="mini" data-act="selall">${L.every(t => UI.sel.has(t.id)) ? 'Deseleziona tutti' : `Seleziona tutti (${L.length})`}</button><button class="mini" data-act="seloff">Fine</button>` : '<button class="mini" data-act="selon">☑️ Seleziona più movimenti</button>'}</div>`;
   for (const t of L.slice(0, UI.lim)) { if (t.d !== d) { d = t.d; h += `<h3 class="dh">${cap(fmtD(d, { weekday: 'long', day: 'numeric', month: 'long', year: d.slice(0, 4) === localToday().slice(0, 4) ? undefined : 'numeric' }))}</h3>`; } h += txRow(t); }
   if (L.length > UI.lim) h += '<button class="btn sec big" data-act="more">Mostra altri</button>';
   return h;
 }
+/* selezione multipla: UI.sel = insieme degli id scelti, null se spenta */
+const selTx = () => S.tx.filter(t => UI.sel.has(t.id));
+function selBar() { const L = selTx(); return `<span>${L.length ? `<b>${plur(L.length, 'scelto', 'scelti')}</b><small>${S.hide ? '••••' : sgn(sum(L, t => t.a))}</small>` : 'Tocca i movimenti da scegliere'}</span><button class="btn" data-act="selcat"${L.length ? '' : ' disabled'}>Categoria</button>`; }
 function vTx() {
   if (!S.tx.length) return empty();
   return `<div class="flt"><input type="search" id="q" placeholder="Cerca negozio, nota o importo" value="${esc(UI.q)}" aria-label="Cerca"><div class="two"><select id="fc" aria-label="Categoria"><option value="">Tutte le categorie</option>${S.cats.map(c => `<option value="${esc(c.n)}"${c.n === UI.cat ? ' selected' : ''}>${c.e} ${esc(c.n)}</option>`).join('')}</select><select id="ft" aria-label="Tipo">${[['all', 'Tutti'], ['out', 'Uscite'], ['in', 'Entrate'], ['pend', 'In sospeso']].map(([k, l]) => `<option value="${k}"${k === UI.type ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
   ${UI.q || UI.cat || UI.day || UI.type !== 'all' ? `<button class="lnk" data-act="clr">✕ Togli filtri${UI.day ? ' (' + fds(UI.day) + ')' : ''}</button>` : ''}</div>
-  <section class="card" id="list">${txList()}</section><button class="btn sec big" data-act="addtx">＋ Aggiungi spesa in contanti</button>`;
+  <section class="card" id="list">${txList()}</section><button class="btn sec big" data-act="addtx">＋ Aggiungi spesa in contanti</button>${UI.sel ? `<div id="selbar">${selBar()}</div>` : ''}`;
 }
 function vPlan() {
   if (!S.tx.length) return empty();
@@ -561,16 +565,34 @@ function goalSheet(g) {
 
 /* ===== azioni ===== */
 const ACT = {
-  tab(a) { UI.tab = a.dataset.k; UI.err = ''; if (UI.tab !== 'imp') UI.stage = null; render(true); },
+  tab(a) { UI.tab = a.dataset.k; UI.err = ''; UI.sel = null; if (UI.tab !== 'imp') UI.stage = null; render(true); },
   per(a) { UI.per = a.dataset.k; const h = bounds().hi; if (UI.ref > h) UI.ref = h; render(); },
   mv(a) { const h = bounds().hi, n = +a.dataset.n; let r = shift(UI.per, range(UI.per, UI.ref).from, n); if (range(UI.per, r).to >= h) r = h; UI.ref = r; render(); },
   hide() { S.hide = !S.hide; save(); render(); },
-  gocat(a) { Object.assign(UI, { tab: 'tx', cat: a.dataset.c, q: '', type: 'all', day: '', lim: 80 }); render(true); },
-  goq(a) { Object.assign(UI, { tab: 'tx', cat: '', q: a.dataset.q, type: 'all', day: '', lim: 80 }); render(true); },
-  day(a) { Object.assign(UI, { tab: 'tx', cat: '', q: '', type: 'all', day: a.dataset.d, lim: 80 }); render(true); },
+  gocat(a) { Object.assign(UI, { sel: null, tab: 'tx', cat: a.dataset.c, q: '', type: 'all', day: '', lim: 80 }); render(true); },
+  goq(a) { Object.assign(UI, { sel: null, tab: 'tx', cat: '', q: a.dataset.q, type: 'all', day: '', lim: 80 }); render(true); },
+  day(a) { Object.assign(UI, { sel: null, tab: 'tx', cat: '', q: '', type: 'all', day: a.dataset.d, lim: 80 }); render(true); },
   clr() { Object.assign(UI, { cat: '', q: '', type: 'all', day: '' }); render(); },
   more() { UI.lim += 150; $('#list').innerHTML = txList(); },
-  tx(a) { const t = S.tx.find(x => x.id === a.dataset.id); if (t) editTx(t); },
+  tx(a) {
+    const id = a.dataset.id, t = S.tx.find(x => x.id === id); if (!t) return; if (!UI.sel) return editTx(t);
+    if (!UI.sel.delete(id)) UI.sel.add(id); a.setAttribute('aria-pressed', UI.sel.has(id)); $('#selbar').innerHTML = selBar();
+    const b = document.querySelector('[data-act=selall]'), L = filtered(); if (b) b.textContent = L.every(x => UI.sel.has(x.id)) ? 'Deseleziona tutti' : `Seleziona tutti (${L.length})`;
+  },
+  selon() { UI.sel = new Set(); render(); },
+  seloff() { UI.sel = null; render(); },
+  selall() { const L = filtered(), all = L.every(t => UI.sel.has(t.id)); L.forEach(t => all ? UI.sel.delete(t.id) : UI.sel.add(t.id)); render(); },
+  selcat() {
+    const L = selTx(), keys = [...new Set(L.filter(t => !/^(esercente non|movimento$)/i.test(t.label)).map(t => mkey(t.label)).filter(Boolean))];
+    if (!L.length) return;
+    sheet(plur(L.length, 'movimento scelto', 'movimenti scelti'), `<div class="pick">${S.cats.map(x => `<label><input type="radio" name="cat" required value="${esc(x.n)}"><span>${x.e}<small>${esc(x.n)}</small></span></label>`).join('')}</div>
+     ${keys.length ? `<label class="ck"><input type="checkbox" id="all"> Ricorda per ${keys.length === 1 ? `“${esc(keys[0])}”` : `questi ${keys.length} negozi`}: vale anche per gli altri loro movimenti e per i prossimi import</label>` : ''}<label class="fl">Nota per tutti (facoltativa)<input id="note" maxlength="80" placeholder="es. Londra"></label>`, () => {
+      const r = document.querySelector('input[name=cat]:checked'), all = document.getElementById('all'), note = val('note'); if (!r) return; const n = r.value;
+      if (all && all.checked) { S.rules = S.rules.filter(x => !keys.includes(x.t)); keys.forEach(k => S.rules.unshift({ t: k, c: n })); }
+      L.forEach(t => { t.cat = n; if (note) t.note = note; });
+      save(); recompute(); UI.sel = filtered().length ? new Set() : null; toast(plur(L.length, 'movimento', 'movimenti') + ' in ' + n);
+    }, 'Assegna');
+  },
   deltx() { if (!confirm('Eliminare questo movimento?')) return; const id = $('#sheet').dataset.id, x = S.tx.find(t => t.id === id); if (x && S.bal && x.d >= S.bal.lo) S.bal.base += x.a; S.tx =S.tx.filter(t => t.id !== id); save(); recompute(); $('#sheet').close(); render(); },
   addtx() {
     sheet('Aggiungi movimento', `<div class="two"><label class="fl">Tipo<select id="ns"><option value="-1">Uscita</option><option value="1">Entrata</option></select></label><label class="fl">Importo (€)<input id="na" inputmode="decimal" required></label></div><label class="fl">Descrizione<input id="nl" required maxlength="60"></label><label class="fl">Data<input id="nd" type="date" value="${localToday()}" required></label><label class="fl">Categoria<select id="nc">${S.cats.map(c => `<option value="${esc(c.n)}">${c.e} ${esc(c.n)}</option>`).join('')}</select></label><p class="note">Se hai già importato il prelievo, mettilo in “Escluso dai totali” per non contare due volte i contanti.</p>`, () => {
