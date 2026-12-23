@@ -27,17 +27,118 @@ const plur = (n, s, p) => n + ' ' + (n === 1 ? s : p);
 /* ===== categorie, regole, stato ===== */
 const GROUPS = { need: 'Necessità', want: 'Desideri', save: 'Risparmio', income: 'Entrata', neutral: 'Escluso dai totali', un: 'Da classificare' };
 const UNC = 'Da classificare', P2P = 'Trasferimenti tra persone';
-const KEY = 'spese-v1';
+const KEY = 'spese-v1', VER = '3 · 23 dicembre 2026';
 function defaults() {
   const C = (n, e, g, slot, fix, lock) => ({ n, e, g, slot: slot || 0, fix: !!fix, lock: !!lock });
   return {
-    v: 1, demo: false, tx: [], batches: [], budgets: {}, goals: [], income: 0, pct: [50, 30, 20], bal: null, theme: 'auto', hide: false, lastImport: null, lastBackup: null,
+    v: 2, demo: false, tx: [], batches: [], budgets: {}, goals: [], income: 0, pct: [50, 30, 20], bal: null, theme: 'auto', hide: false, lastImport: null, lastBackup: null,
     cats: [
       C('Casa e affitto', '🏠', 'need', 1, 1), C('Ristoranti e bar', '🍕', 'want', 2), C('Spesa alimentare', '🛒', 'need', 3), C('Shopping e tech', '🛍️', 'want', 4),
       C('Viaggi', '✈️', 'want', 5), C('Trasporti', '🚗', 'need', 6), C('Tempo libero', '🎉', 'want', 7), C('Utenze e telefono', '💡', 'need', 8, 1),
-      C('Salute e persona', '💊', 'need'), C('Abbonamenti', '📺', 'want', 0, 1), C('Regali', '🎁', 'want'), C('Commissioni e imposte', '🏛️', 'need', 0, 1), C('Contanti', '💶', 'want'),
+      C('Salute e persona', '💊', 'need'), C('Abbonamenti', '📺', 'want', 0, 1), C('Regali', '🎁', 'want'), C('Commissioni e imposte', '🏛️', 'need', 0, 1), C('Contanti', '💶', 'want'), C('Assicurazioni', '🛡️', 'need', 0, 1),
       C(UNC, '❓', 'un', 0, 0, 1), C('Risparmio e investimenti', '🐷', 'save', 0, 0, 1), C('Stipendio', '💼', 'income', 0, 0, 1), C('Altre entrate', '➕', 'income', 0, 0, 1), C(P2P, '🔁', 'neutral', 0, 0, 1)],
-    rules: [
+    rules: [], off: []
+  };
+}
+const INTESA = [[/assicur/, 'Assicurazioni'], [/affitt|mutuo|condomin|manutenzione|arredo|casa/, 'Casa e affitto'], [/utenz|domiciliaz|cellulare|telefon|internet|energia/, 'Utenze e telefono'],
+  [/aliment|supermerc|spesa/, 'Spesa alimentare'], [/trasport|carburant|taxi|parchegg|noleggi/, 'Trasporti'], [/ristorant|\bbar\b|pub/, 'Ristoranti e bar'],
+  [/viagg|vacanz|hotel/, 'Viaggi'], [/spettacol|musei|cinema|tempo libero|sport|hobby/, 'Tempo libero'], [/regal/, 'Regali'],
+  [/hi-tech|informatica|abbigliament|accessor|shopping|elettronic/, 'Shopping e tech'], [/\bcur[ae]\b|salute|farmac|medic|sanit|bellezza/, 'Salute e persona'],
+  [/commission|imposte|bolli|tasse/, 'Commissioni e imposte'], [/abbonament|streaming/, 'Abbonamenti'], [/risparm|invest/, 'Risparmio e investimenti'], [/preliev|contant/, 'Contanti']];
+
+let S = defaults(), storageOK = true, CM = {};
+const CAT = new Map();
+function load() {
+  try { const r = localStorage.getItem(KEY); if (r) S = { ...defaults(), ...JSON.parse(r) }; } catch (e) { storageOK = false; }
+  if (S.v < 2) { const keep = JSON.stringify(S); try { migrate(); save(); } catch (e) { S = JSON.parse(keep); } }
+}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); storageOK = true; } catch (e) { storageOK = false; toast('Memoria piena o non disponibile: fai subito un backup'); }
+}
+const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/* ----- classificazione -----
+   ordine: scelta sul movimento, regole dell'utente, abitudini (almeno 3 scelte uguali), regole incluse, categoria Intesa, abitudini (almeno 2) */
+/* regole incluse: parole intere, * = anche come inizio di parola; b = vale anche per bonifici e Bancomat Pay */
+const BASE = [
+  { k: 'comm', b: 1, c: 'Commissioni e imposte', t: 'commissione bancomat pay|costo trasferimento|imposta di bollo|canone mensile|commission*|f24|pagopa|agenzia entrate|agenzia delle entrate' },
+  { k: 'p2p', b: 1, c: P2P, t: 'bancomat pay' },
+  { k: 'stip', b: 1, c: 'Stipendio', t: 'stipendio|emolument*' },
+  { k: 'inv', b: 1, c: 'Risparmio e investimenti', t: 'directa|scalable capital|trade republic|degiro|moneyfarm|fineco asset|satispay risparmi' },
+  { k: 'cash', b: 1, c: 'Contanti', t: 'prelievo|prelevamento' },
+  { k: 'casa', b: 1, c: 'Casa e affitto', t: 'affitto|canone locazione|condominio|leroy merlin|bricocenter|bricoman|tecnomat|obi' },
+  { k: 'ass', c: 'Assicurazioni', t: 'assicuraz*|unipolsai|unipol|allianz|generali italia|axa|zurich|genertel|prima.it|prima assicurazioni|conte.it|linear|quixa|verti|reale mutua' },
+  { k: 'viag', c: 'Viaggi', t: 'ryanair|easyjet|wizz|wizz air|wizzair|booking.com|airbnb|ita airways|trainline|vueling|volotea|lufthansa|british airways|expedia|hostelworld|edreams|lastminute*|getyourguide|hotel|hostel|b&b|ostello|agriturismo' },
+  { k: 'abb', c: 'Abbonamenti', t: 'apple.com|netflix*|spotify*|disney*|prime video|amazon prime|icloud|google one|dazn|youtube*|now tv|sky italia|audible|openai|chatgpt|claude.ai|anthropic|microsoft 365|playstation network|nintendo|xbox|dropbox|canva' },
+  { k: 'rist', c: 'Ristoranti e bar', t: 'uber eats|deliveroo|glovo|just eat|justeat|mcdonald*|mc donald*|burger king|kfc|old wild west|roadhouse|starbucks|autogrill|piadineria|la piadineria|gelateria|pizzeria|pizza|ristorante|ristopizza|trattoria|osteria|bar|caffe|caffè|caffetteria|pub|birreria|bistrot|sushi|poke|poke house|kebab|hamburgeria|paninoteca|pasticceria|tavola calda|rosticceria|enoteca|too good to go' },
+  { k: 'util', c: 'Utenze e telefono', t: 'enel|enel energia|servizio elettrico|iren|a2a|eni plenitude|plenitude|edison|sorgenia|hera|acea|smat|octopus energy|vodafone|iliad|windtre|wind tre|fastweb|telecom italia|tim|ho mobile|ho. mobile|very mobile|postemobile|kena|tiscali|eolo' },
+  { k: 'tras', c: 'Trasporti', t: 'gruppo torinese|gtt|atm|atac|trenitalia|trenord|italo|flixbus|easypark|mycicero|telepass|autostrad*|parcheggio|parking|uber|uber trip|freenow|taxi|tamoil|esso|q8|agip|eni|eni station|ip|shell|repsol|totalerg|carburant*|distributore|autolavaggio|carrozzeria|autofficina|officina|gommista|norauto|midas|enjoy|enilive' },
+  { k: 'spesa', c: 'Spesa alimentare', t: 'esselunga|conad|carrefour|lidl|eurospin|coop|ipercoop|pam|penny|penny market|md|md spa|aldi|bennet|crai|despar|eurospar|interspar|sigma|famila|iper|tigros|il gigante|mercato|supermercat*|ipermercat*|alimentari|panificio|panetteria|macelleria|ortofrutta|pescheria|naturasi|dok|todis' },
+  { k: 'sal', c: 'Salute e persona', t: 'farmacia|parafarmacia|dentist*|studio medico|poliambulatorio|ospedale|asl|ottica|salmoiraghi|parrucchier*|barbiere|barber|barber shop|estetica|estetista|acqua e sapone|tigota|tigotà|kiko|sephora|douglas' },
+  { k: 'temp', c: 'Tempo libero', t: 'ticketone|ticketmaster|vivaticket|dice.fm|cinema|uci cinemas|the space|teatro|museo|decathlon|palestra|mcfit|fitactive|virgin active|piscina|steam|steamgames|libreria|feltrinelli|mondadori|cisalfa' },
+  { k: 'shop', c: 'Shopping e tech', t: 'amazon*|amzn*|zalando*|ikea|zara|h&m|unieuro|mediaworld|media world|euronics|trony|vinted|ebay|aliexpress|temu|shein|asos|apple store|primark|ovs|bershka|pull&bear|pull and bear|stradivarius|uniqlo|nike|adidas|foot locker|tiger|flying tiger|maisons du monde|action|zuiki|calzedonia|intimissimi|tezenis' },
+  { k: 'reg', c: 'Regali', t: 'fioraio|fiorista|fiori' }];
+const SOLO = new Set(['Viaggi', 'Regali']); /* dipendono dall'occasione, non dal negozio: solo suggerite */
+const GEST = /^(paypal|sumup|satispay|zettle|izettle|stripe|sq|nexi|klarna|scalapay)$/, ENTE = /^(europe|europa|pte|ltd|sarl|payments?|s|sa|spa|srl)$/;
+/* nome ripulito: via il gestore del pagamento davanti al negozio e i numeri del punto vendita */
+function norm(l) {
+  let w = baseName(l).toLowerCase().replace(/[^a-z0-9à-ù]+/g, ' ').trim().split(' ');
+  if (w.length > 1 && GEST.test(w[0]) && !ENTE.test(w[1])) w = w.slice(1);
+  return w.filter((x, i) => !i || !/^\d+$/.test(x)).join(' ');
+}
+const mkey = l => norm(l).split(' ').slice(0, 2).join(' ');
+/* '' quando il nome non dice chi è il negozio */
+const shopKey = l => { const k = mkey(l); return /^(esercente non|movimento$)/.test(k) || GEST.test(k.split(' ')[0]) ? '' : k; };
+const isTransfer = t => /^bonifico|bancomat pay/i.test(t.op) || /^(bonifico|bancomat pay)/i.test(t.label);
+function ruleRe(t) {
+  const w = t.toLowerCase().split('|').map(x => x.trim()).filter(Boolean);
+  return w.length ? new RegExp('(^|[^a-z0-9à-ù])(' + w.map(x => x.endsWith('*') ? reEsc(x.slice(0, -1)) : reEsc(x) + '(?![a-z0-9à-ù])').join('|') + ')') : null;
+}
+const BASERE = BASE.map(r => ({ ...r, re: ruleRe(r.t) }));
+function autoCat(t, rr) {
+  const text = (t.label + ' ' + t.op + ' | ' + norm(t.label)).toLowerCase(), move = isTransfer(t);
+  for (const r of rr) if (r.re && CM[r.c] && r.re.test(text)) return [r.c, 'mia', r.t];
+  const L = HAB.get(habKey(t)); if (L && L.n >= 3 && L.one && !SOLO.has(L.c) && t.d > L.last) return [L.c, 'abit'];
+  for (const r of BASERE) if (r.re && CM[r.c] && (r.b || !move) && !(t.a <= 0 && CM[r.c].g === 'income') && !S.off.includes(r.k)) { const m = r.re.exec(text); if (m) return [r.c, 'base', m[2].trim()]; }
+  const s = (t.intesa || '').toLowerCase();
+  if (s) {
+    if (t.a > 0 && /ricevut|entrat|bonific|stipend|accredit/.test(s)) return ['Altre entrate', 'intesa'];
+    for (const [re, c] of INTESA) if (re.test(s) && CM[c]) return [c, 'intesa'];
+  }
+  if (L && L.n >= 2 && L.one && !SOLO.has(L.c)) return [L.c, 'abit'];
+  return [t.a > 0 ? 'Altre entrate' : UNC, ''];
+}
+/* abitudini: categorie scelte a mano, per negozio (entrate e uscite separate) */
+let HAB = new Map(); const WHY = new Map(), SUG = new Map();
+const habKey = t => (t.a > 0 ? '+' : '-') + shopKey(t.label);
+function habits(keyOf) {
+  const m = new Map();
+  for (const t of S.tx) {
+    if (!t.cat || t.fr || !CM[t.cat] || t.cat === UNC) continue; const k = keyOf(t); if (k.length < 2) continue;
+    const e = m.get(k) || { by: {}, n: 0, last: '' }; e.by[t.cat] = (e.by[t.cat] || 0) + 1; e.n++; if (t.d > e.last) e.last = t.d; m.set(k, e);
+  }
+  for (const e of m.values()) { const o = Object.entries(e.by).sort((a, b) => b[1] - a[1]); e.c = o[0][0]; e.one = o.length === 1; }
+  return m;
+}
+function recompute() {
+  CM = {}; S.cats.forEach(c => { CM[c.n] = c; });
+  CAT.clear(); WHY.clear(); SUG.clear(); HAB = habits(habKey);
+  const first = t => { const w = shopKey(t.label).split(' ')[0]; return w.length >= 4 ? (t.a > 0 ? '+' : '-') + w : ''; }, H1 = habits(first);
+  const rr = S.rules.map(r => ({ ...r, re: ruleRe(r.t) }));
+  for (const t of S.tx) {
+    const [c, w, x] = t.cat && CM[t.cat] ? [t.cat, t.fr ? 'prima' : 'tua'] : autoCat(t, rr); CAT.set(t.id, c); WHY.set(t.id, [w, x]);
+    if (c === UNC && !t.cat) { const e = HAB.get(habKey(t)) || H1.get(first(t)); if (e) SUG.set(t.id, e.c); }
+  }
+  /* rimborsi: un accredito dallo stesso negozio riduce la sua categoria di spesa */
+  const neg = new Map(); for (const t of S.tx) { const k = shopKey(t.label), c = CM[CAT.get(t.id)]; if (t.a < 0 && k && !isTransfer(t) && ['need', 'want'].includes(c.g) && !SOLO.has(c.n)) neg.set(k, c.n); }
+  for (const t of S.tx) if (t.a > 0 && !t.cat && CAT.get(t.id) === 'Altre entrate' && !isTransfer(t)) { const c = neg.get(shopKey(t.label)); if (c) { CAT.set(t.id, c); WHY.set(t.id, ['rimb']); } }
+}
+function whyText(t) {
+  const [w, x] = WHY.get(t.id) || [''];
+  return { tua: 'l’hai scelta tu', prima: 'era già così prima dell’aggiornamento', mia: 'una tua regola (“' + x + '”)', abit: 'come le altre volte che l’hai classificato', base: 'contiene “' + x + '”', intesa: 'dalla categoria di Intesa', rimb: 'sembra un rimborso di questo negozio' }[w] || 'negozio non riconosciuto';
+}
+
+/* passaggio dalla versione 1: le regole incluse escono dai dati e ciò che era già classificato non cambia */
+const OLD_RULES = [
       { t: 'commissione bancomat pay|costo trasferimento|imposta di bollo|canone mensile', c: 'Commissioni e imposte' },
       { t: 'bancomat pay', c: P2P },
       { t: 'stipendio|emolumenti', c: 'Stipendio' },
@@ -52,43 +153,24 @@ function defaults() {
       { t: 'enel|iren|a2a|eni plenitude|vodafone|iliad|windtre|fastweb|telecom italia|ho mobile', c: 'Utenze e telefono' },
       { t: 'farmacia|parafarmacia|dentist', c: 'Salute e persona' },
       { t: 'ticketone|ticketmaster|cinema|decathlon|palestra', c: 'Tempo libero' },
-      { t: 'amazon|zalando|ikea|zara|h&m|unieuro|mediaworld|vinted', c: 'Shopping e tech' }]
+      { t: 'amazon|zalando|ikea|zara|h&m|unieuro|mediaworld|vinted', c: 'Shopping e tech' }];
+function migrate() {
+  if (S.v >= 2) return;
+  const oldRe = t => { const w = t.toLowerCase().split('|').map(x => x.trim()).filter(Boolean); return w.length ? new RegExp('(^|[^a-z0-9à-ù])(' + w.map(reEsc).join('|') + ')') : null; };
+  const names = new Set(S.cats.map(c => c.n)), rr = S.rules.map(r => ({ c: r.c, re: oldRe(r.t) })), OI = INTESA.filter(x => x[1] !== 'Assicurazioni').map(([re, c]) => c === 'Salute e persona' ? [/cura|salute|farmac|medic|sanit|bellezza/, c] : [re, c]);
+  const old = t => {
+    const text = (t.label + ' ' + t.op).toLowerCase(), s = (t.intesa || '').toLowerCase();
+    for (const r of rr) if (r.re && names.has(r.c) && r.re.test(text)) return r.c;
+    if (s) { if (t.a > 0 && /ricevut|entrat|bonific|stipend|accredit/.test(s)) return 'Altre entrate'; for (const [re, c] of OI) if (re.test(s) && names.has(c)) return c; }
+    return t.a > 0 ? 'Altre entrate' : UNC;
   };
-}
-const INTESA = [[/affitt|mutuo|condomin|manutenzione|arredo|casa/, 'Casa e affitto'], [/utenz|domiciliaz|cellulare|telefon|internet|energia/, 'Utenze e telefono'],
-  [/aliment|supermerc|spesa/, 'Spesa alimentare'], [/trasport|carburant|taxi|parchegg|noleggi/, 'Trasporti'], [/ristorant|\bbar\b|pub/, 'Ristoranti e bar'],
-  [/viagg|vacanz|hotel/, 'Viaggi'], [/spettacol|musei|cinema|tempo libero|sport|hobby/, 'Tempo libero'], [/regal/, 'Regali'],
-  [/hi-tech|informatica|abbigliament|accessor|shopping|elettronic/, 'Shopping e tech'], [/cura|salute|farmac|medic|sanit|bellezza/, 'Salute e persona'],
-  [/commission|imposte|bolli|tasse/, 'Commissioni e imposte'], [/abbonament|streaming/, 'Abbonamenti'], [/risparm|invest/, 'Risparmio e investimenti'], [/preliev|contant/, 'Contanti']];
-
-let S = defaults(), storageOK = true, CM = {};
-const CAT = new Map();
-function load() {
-  try { const r = localStorage.getItem(KEY); if (r) S = { ...defaults(), ...JSON.parse(r) }; } catch (e) { storageOK = false; }
-}
-function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(S)); storageOK = true; } catch (e) { storageOK = false; toast('Memoria piena o non disponibile: fai subito un backup'); }
-}
-const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-function ruleRe(t) {
-  const w = t.toLowerCase().split('|').map(x => x.trim()).filter(Boolean);
-  return w.length ? new RegExp('(^|[^a-z0-9à-ù])(' + w.map(reEsc).join('|') + ')') : null;
-}
-function autoCat(t, rr) {
-  const text = (t.label + ' ' + t.op).toLowerCase();
-  for (const r of rr) if (r.re && CM[r.c] && r.re.test(text)) return r.c;
-  const s = (t.intesa || '').toLowerCase();
-  if (s) {
-    if (t.a > 0 && /ricevut|entrat|bonific|stipend|accredit/.test(s)) return 'Altre entrate';
-    for (const [re, c] of INTESA) if (re.test(s) && CM[c]) return c;
-  }
-  return t.a > 0 ? 'Altre entrate' : UNC;
-}
-function recompute() {
-  CM = {}; S.cats.forEach(c => { CM[c.n] = c; });
-  CAT.clear();
-  const rr = S.rules.map(r => ({ c: r.c, re: ruleRe(r.t) }));
-  for (const t of S.tx) CAT.set(t.id, t.cat && CM[t.cat] ? t.cat : autoCat(t, rr));
+  const was = new Map(S.tx.map(t => [t.id, t.cat && names.has(t.cat) ? t.cat : old(t)]));
+  const have = new Set(S.rules.map(r => r.t + '>' + r.c)), KEYS = ['comm', 'p2p', 'stip', 'inv', 'cash', 'casa', 'viag', 'tras', 'rist', 'abb', 'spesa', 'util', 'sal', 'temp', 'shop'];
+  S.off = OLD_RULES.map((r, i) => have.has(r.t + '>' + r.c) ? '' : KEYS[i]).filter(Boolean);
+  const std = new Set(OLD_RULES.map(r => r.t + '>' + r.c)); S.rules = S.rules.filter(r => !std.has(r.t + '>' + r.c));
+  if (!S.cats.some(c => /assicur/i.test(c.n))) S.cats.splice(S.cats.findIndex(c => c.n === UNC), 0, { n: 'Assicurazioni', e: '🛡️', g: 'need', slot: 0, fix: true, lock: false });
+  S.v = 2; recompute();
+  for (let k = 0; k < 2; k++) { for (const t of S.tx) { const o = was.get(t.id); if (!t.cat && o !== UNC && CAT.get(t.id) !== o) { t.cat = o; t.fr = 1; } } recompute(); }
 }
 const catOf = t => CM[CAT.get(t.id)] || CM[UNC];
 const colorOf = c => c.slot ? `var(--s${c.slot})` : 'var(--other)';
@@ -257,7 +339,6 @@ function range(per, ref) {
 }
 const shift = (per, ref, n) => per === 'w' ? addDays(ref, 7 * n) : per === 'm' ? addMonths(ref.slice(0, 7), n) + '-01' : (+ref.slice(0, 4) + n) + '-01-01';
 const baseName = l => l.replace(/^(Addebito diretto · |Bonifico (da|a) |Bancomat Pay (da|a) )/, '').replace(/ · (stipendio|affitto)$/, '');
-const mkey = l => baseName(l).toLowerCase().replace(/[^a-z0-9à-ù]+/g, ' ').trim().split(' ').slice(0, 2).join(' ');
 const isExp = c => c.g === 'need' || c.g === 'want' || c.g === 'un';
 function analyze(from, to) {
   const o = { inc: 0, out: 0, save: 0, neu: 0, fix: 0, g: { need: 0, want: 0, un: 0 }, cat: new Map(), mer: new Map(), day: new Map(), exp: [], n: 0 };
@@ -403,7 +484,7 @@ function perBar(C) {
 }
 function txRow(t) {
   const c = catOf(t);
-  return `<button class="tx" data-act="tx" data-id="${esc(t.id)}"${UI.sel ? ` aria-pressed="${UI.sel.has(t.id)}"><span class="sl"></span>` : '>'}<span class="ic" style="--c:${colorOf(c)}">${c.e}</span><span class="tm"><b>${esc(baseName(t.label))}</b><small>${esc(t.note || c.n)}${t.pend ? ' · in sospeso' : ''}${t.man ? ' · manuale' : ''}</small></span><span class="am ${t.a > 0 ? 'pos' : ''}">${S.hide ? '••••' : sgn(t.a)}</span></button>`;
+  return `<button class="tx" data-act="tx" data-id="${esc(t.id)}"${UI.sel ? ` aria-pressed="${UI.sel.has(t.id)}"><span class="sl"></span>` : '>'}<span class="ic" style="--c:${colorOf(c)}">${c.e}</span><span class="tm"><b>${esc(baseName(t.label))}</b><small>${esc(t.note || (SUG.has(t.id) ? 'Forse: ' + SUG.get(t.id) : c.n))}${t.pend ? ' · in sospeso' : ''}${t.man ? ' · manuale' : ''}</small></span><span class="am ${t.a > 0 ? 'pos' : ''}">${S.hide ? '••••' : sgn(t.a)}</span></button>`;
 }
 function empty() {
   return `<section class="hero"><p>Benvenuto in Spese</p><h1>Dove vanno i tuoi soldi?</h1><p>Importa i movimenti da Intesa e scoprilo.</p></section>
@@ -470,6 +551,7 @@ function filtered() {
 function txList() {
   const L = filtered(), out = sum(L.filter(t => t.a < 0), t => -t.a), inc = sum(L.filter(t => t.a > 0), t => t.a); let h = `<p class="note">${plur(L.length, 'movimento', 'movimenti')} · uscite ${money0(out)} · entrate ${money0(inc)}</p>`, d = ''; 
   if (L.length) h += `<div class="selh">${UI.sel ? `<button class="mini" data-act="selall">${L.every(t => UI.sel.has(t.id)) ? 'Deseleziona tutti' : `Seleziona tutti (${L.length})`}</button><button class="mini" data-act="seloff">Fine</button>` : '<button class="mini" data-act="selon">☑️ Seleziona più movimenti</button>'}</div>`;
+  const ns = L.filter(t => SUG.has(t.id)).length; if (ns && UI.cat === UNC && !UI.sel) h += `<button class="btn sec big" data-act="acc">✨ Accetta ${plur(ns, 'suggerimento', 'suggerimenti')}</button><p class="note">Vengono dalle tue scelte passate. Dove non ti convincono, tocca il movimento e correggi prima.</p>`;
   for (const t of L.slice(0, UI.lim)) { if (t.d !== d) { d = t.d; h += `<h3 class="dh">${cap(fmtD(d, { weekday: 'long', day: 'numeric', month: 'long', year: d.slice(0, 4) === localToday().slice(0, 4) ? undefined : 'numeric' }))}</h3>`; } h += txRow(t); }
   if (L.length > UI.lim) h += '<button class="btn sec big" data-act="more">Mostra altri</button>';
   return h;
@@ -515,8 +597,8 @@ function vSet() {
   return card('Conto', `<label class="fl">Saldo attuale del conto (€)<input inputmode="decimal" id="sbal" value="${bal == null ? '' : bal.toFixed(2).replace('.', ',')}" placeholder="Facoltativo"></label><label class="fl">Reddito netto mensile (€)<input inputmode="decimal" id="sinc" value="${S.income || ''}" placeholder="${monthlyIncome() ? Math.round(monthlyIncome()) + ' rilevato dagli stipendi' : 'es. 1800'}"></label><div class="two3">${['Necessità %', 'Desideri %', 'Risparmio %'].map((l, i) => `<label class="fl">${l}<input inputmode="numeric" data-pct="${i}" value="${S.pct[i]}"></label>`).join('')}</div><p class="note">Il saldo si aggiorna da solo con gli import successivi.</p>`)
     + card('Backup', `<p class="note">I dati sono solo su questo telefono: se elimini l’app li perdi. ${S.lastBackup ? 'Ultimo backup: ' + fdl(S.lastBackup) + '.' : 'Non hai ancora fatto un backup.'}</p><button class="btn big" data-act="backup"${S.tx.length && !S.demo ? '' : ' disabled'}>⬆️ Salva backup</button><label class="btn sec big">⬇️ Ripristina backup<input type="file" id="restore" hidden></label><button class="btn sec big" data-act="csv"${S.tx.length ? '' : ' disabled'}>Esporta CSV</button>`, 'Accetta anche il backup di Bilancio spese')
     + card('Categorie', S.cats.map((c, i) => `<div class="crow"><span>${c.e}</span><b>${esc(c.n)}</b>${c.lock ? `<small>${GROUPS[c.g]}</small>` : `<select data-cg="${i}" aria-label="Gruppo di ${esc(c.n)}">${['need', 'want', 'save', 'income', 'neutral'].map(g => `<option value="${g}"${g === c.g ? ' selected' : ''}>${GROUPS[g]}</option>`).join('')}</select>`}</div>`).join('') + '<button class="btn sec big" data-act="newcat">＋ Nuova categoria</button>', '“Escluso dai totali” non conta nelle spese')
-    + card('Regole automatiche', S.rules.map((r, i) => `<div class="crow"><span class="rt">${esc(r.t.split('|').slice(0, 4).join(', '))}${r.t.split('|').length > 4 ? '…' : ''}<small>→ ${esc(r.c)}</small></span><button class="mini" data-act="delrule" data-i="${i}" aria-label="Elimina regola">✕</button></div>`).join(''), 'Ne crei di nuove cambiando categoria a un movimento')
-    + card('Aspetto e dati', `<label class="fl">Tema<select id="theme">${[['auto', 'Come il telefono'], ['light', 'Chiaro'], ['dark', 'Scuro']].map(([k, l]) => `<option value="${k}"${S.theme === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label><button class="btn dng big" data-act="wipe">Cancella tutti i dati</button><p class="note">IBAN e numeri di carta vengono scartati durante l’import. L’app non invia dati a nessuno.</p>`);
+    + card('Le tue regole', (S.rules.length ? '' : '<p class="note">Ancora nessuna.</p>') + S.rules.map((r, i) => `<div class="crow"><span class="rt">${esc(r.t.split('|').slice(0, 4).join(', '))}${r.t.split('|').length > 4 ? '…' : ''}<small>→ ${esc(r.c)}</small></span><button class="mini" data-act="delrule" data-i="${i}" aria-label="Elimina regola">✕</button></div>`).join('') + `<details><summary>Negozi già riconosciuti dall’app</summary>${BASE.map(r => `<div class="crow"><span class="rt">${esc(r.c)}<small>${esc(r.t.replace(/\*/g, '').split('|').join(', '))}</small></span><button class="mini" data-act="offrule" data-k="${r.k}" aria-pressed="${!S.off.includes(r.k)}">${S.off.includes(r.k) ? 'Spenta' : 'Attiva'}</button></div>`).join('')}</details>`, 'Hanno la precedenza. Ne crei di nuove cambiando categoria a un movimento')
+    + card('Aspetto e dati', `<label class="fl">Tema<select id="theme">${[['auto', 'Come il telefono'], ['light', 'Chiaro'], ['dark', 'Scuro']].map(([k, l]) => `<option value="${k}"${S.theme === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label><button class="btn dng big" data-act="wipe">Cancella tutti i dati</button><p class="note">IBAN e numeri di carta vengono scartati durante l’import. L’app non invia dati a nessuno.<br>Versione ${VER}</p>`);
 }
 
 /* ===== render ===== */
@@ -547,12 +629,12 @@ async function shareFile(name, text, type) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); return true;
 }
 function editTx(t) {
-  const c = CAT.get(t.id), key = /^(esercente non|movimento$)/i.test(t.label) ? '' : mkey(t.label);
-  sheet(esc(baseName(t.label)), `<p class="bigam ${t.a > 0 ? 'pos' : ''}">${sgn(t.a)}</p><p class="note">${cap(fmtD(t.d, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}<br>${esc(t.op)}</p>
-   <div class="pick">${S.cats.map(x => `<label><input type="radio" name="cat" value="${esc(x.n)}"${x.n === c ? ' checked' : ''}><span>${x.e}<small>${esc(x.n)}</small></span></label>`).join('')}</div>
-   ${key ? `<label class="ck"><input type="checkbox" id="all" checked> Usa questa categoria per tutti i movimenti “${esc(key)}”</label>` : ''}<label class="fl">Nota<input id="note" value="${esc(t.note || '')}" maxlength="80"></label>${t.man ? '<button type="button" class="btn dng big" data-act="deltx">Elimina movimento</button>' : ''}`, () => {
+  const c = CAT.get(t.id), key = shopKey(t.label), pre = SUG.get(t.id) || c;
+  sheet(esc(baseName(t.label)), `<p class="bigam ${t.a > 0 ? 'pos' : ''}">${sgn(t.a)}</p><p class="note">${cap(fmtD(t.d, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}<br>${esc(t.op)}<br>${SUG.has(t.id) ? '✨ Suggerita dalle tue scelte passate: <b>' + esc(pre) + '</b>' : 'Perché qui: ' + esc(whyText(t))}</p>
+   <div class="pick">${S.cats.map(x => `<label><input type="radio" name="cat" value="${esc(x.n)}"${x.n === pre ? ' checked' : ''}><span>${x.e}<small>${esc(x.n)}</small></span></label>`).join('')}</div>
+   ${key ? `<label class="ck"><input type="checkbox" id="all" data-solo${SOLO.has(pre) ? '' : ' checked'}> Usa questa categoria per tutti i movimenti “${esc(key)}”</label>` : ''}<label class="fl">Nota<input id="note" value="${esc(t.note || '')}" maxlength="80"></label>${t.man ? '<button type="button" class="btn dng big" data-act="deltx">Elimina movimento</button>' : ''}`, () => {
     const r = document.querySelector('input[name=cat]:checked'), n = r ? r.value : c; t.note = val('note');
-    if (n !== c) { const all = document.getElementById('all'); if (all && all.checked) { S.rules = S.rules.filter(x => x.t !== key); S.rules.unshift({ t: key, c: n }); S.tx.forEach(x => { if (mkey(x.label) === key) delete x.cat; }); } recompute(); if (CAT.get(t.id) !== n) t.cat = n; }
+    if (n !== c) { delete t.fr; const all = document.getElementById('all'); if (all && all.checked) { S.rules = S.rules.filter(x => x.t !== key); S.rules.unshift({ t: key, c: n }); S.tx.forEach(x => { if (shopKey(x.label) === key && !SOLO.has(x.cat)) { delete x.cat; delete x.fr; } }); } recompute(); if (CAT.get(t.id) !== n) t.cat = n; }
     save(); recompute(); toast('Salvato');
   }); $('#sheet').dataset.id = t.id;
 }
@@ -583,13 +665,13 @@ const ACT = {
   seloff() { UI.sel = null; render(); },
   selall() { const L = filtered(), all = L.every(t => UI.sel.has(t.id)); L.forEach(t => all ? UI.sel.delete(t.id) : UI.sel.add(t.id)); render(); },
   selcat() {
-    const L = selTx(), keys = [...new Set(L.filter(t => !/^(esercente non|movimento$)/i.test(t.label)).map(t => mkey(t.label)).filter(Boolean))];
+    const L = selTx(), keys = [...new Set(L.map(t => shopKey(t.label)).filter(Boolean))];
     if (!L.length) return;
     sheet(plur(L.length, 'movimento scelto', 'movimenti scelti'), `<div class="pick">${S.cats.map(x => `<label><input type="radio" name="cat" required value="${esc(x.n)}"><span>${x.e}<small>${esc(x.n)}</small></span></label>`).join('')}</div>
      ${keys.length ? `<label class="ck"><input type="checkbox" id="all"> Ricorda per ${keys.length === 1 ? `“${esc(keys[0])}”` : `questi ${keys.length} negozi`}: vale anche per gli altri loro movimenti e per i prossimi import</label>` : ''}<label class="fl">Nota per tutti (facoltativa)<input id="note" maxlength="80" placeholder="es. Londra"></label>`, () => {
       const r = document.querySelector('input[name=cat]:checked'), all = document.getElementById('all'), note = val('note'); if (!r) return; const n = r.value;
       if (all && all.checked) { S.rules = S.rules.filter(x => !keys.includes(x.t)); keys.forEach(k => S.rules.unshift({ t: k, c: n })); }
-      L.forEach(t => { t.cat = n; if (note) t.note = note; });
+      L.forEach(t => { t.cat = n; delete t.fr; if (note) t.note = note; });
       save(); recompute(); UI.sel = filtered().length ? new Set() : null; toast(plur(L.length, 'movimento', 'movimenti') + ' in ' + n);
     }, 'Assegna');
   },
@@ -621,6 +703,8 @@ const ACT = {
       const n = val('cn'); if (!n || S.cats.some(c => c.n.toLowerCase() === n.toLowerCase())) return toast('Nome vuoto o già usato'); S.cats.splice(S.cats.findIndex(c => c.n === UNC), 0, { n, e: val('ce') || '🏷️', g: val('cg'), slot: 0, fix: false, lock: false }); save(); recompute();
     });
   },
+  acc() { const L = filtered().filter(t => SUG.has(t.id)); L.forEach(t => { t.cat = SUG.get(t.id); }); save(); recompute(); render(); toast(plur(L.length, 'movimento classificato', 'movimenti classificati')); },
+  offrule(a) { const k = a.dataset.k; S.off = S.off.includes(k) ? S.off.filter(x => x !== k) : [...S.off, k]; save(); recompute(); render(); },
   delrule(a) { S.rules.splice(+a.dataset.i, 1); save(); recompute(); render(); },
   async backup() { if (await shareFile('spese-backup-' + localToday() + '.json', JSON.stringify(S), 'application/json')) { S.lastBackup = localToday(); save(); render(); } },
   csv() { const q = s => '"' + String(s).replace(/^([=+@-])/, "'$1").replace(/"/g, '""') + '"'; shareFile('movimenti-' + localToday() + '.csv', '\uFEFFData;Descrizione;Categoria;Nota;Importo\n' + [...S.tx].sort((a, b) => a.d < b.d ? 1 : -1).map(t => [t.d.split('-').reverse().join('/'), q(t.label), q(CAT.get(t.id)), q(t.note || ''), String(t.a).replace('.', ',')].join(';')).join('\n'), 'text/csv'); },
@@ -644,6 +728,7 @@ document.addEventListener('paste', e => {
 });
 document.addEventListener('change', async e => {
   const t = e.target, f = t.files && t.files[0];
+  if (t.name === 'cat') { const all = document.querySelector('#all[data-solo]'); if (all) all.checked = !SOLO.has(t.value); }
   if (t.id === 'file' && f) stage(() => readFile(f));
   else if (t.id === 'fc') { UI.cat = t.value; UI.lim = 80; render(); }
   else if (t.id === 'ft') { UI.type = t.value; UI.lim = 80; render(); }
@@ -658,7 +743,7 @@ document.addEventListener('change', async e => {
       if (!confirm(`Sostituire i dati attuali con il backup (${o.tx.length} movimenti)?`)) return;
       const old = !!o.cfg, d = defaults(); /* o.cfg = backup della vecchia app Bilancio spese */
       if (old) { const names = new Set(d.cats.map(c => c.n)); S = { ...d, tx: o.tx.map(x => { const c = x.cat === 'Trasferimenti P2P' ? P2P : x.cat, y = { ...x, op: x.op || '', label: x.label || '' }; if (names.has(c)) y.cat = c; else delete y.cat; return y; }), batches: o.batches || [], lastImport: localToday() }; }
-      else S = { ...d, ...o };
+      else { S = { ...d, ...o }; migrate(); }
       UI.ref = null; save(); recompute(); UI.tab = 'home'; render(true); toast('Backup ripristinato');
     } catch (err) { toast('File di backup non valido'); }
   }
